@@ -1,0 +1,4 @@
+language core;
+fn main(n : Nat) -> Nat {
+  return succ(false)  // Type error: succ expects Nat, not Bool
+}

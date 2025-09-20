@@ -1,15 +1,26 @@
 package org.stella;
 
-import java.io.*;
-import org.antlr.v4.runtime.*;
-import org.antlr.v4.runtime.atn.*;
-import org.antlr.v4.runtime.dfa.*;
-import java.util.*;
+import java.io.FileReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.util.BitSet;
 
+import org.antlr.v4.runtime.ANTLRErrorListener;
+import org.antlr.v4.runtime.ANTLRInputStream;
+import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.Parser;
+import org.antlr.v4.runtime.RecognitionException;
+import org.antlr.v4.runtime.Recognizer;
+import org.antlr.v4.runtime.atn.ATNConfigSet;
+import org.antlr.v4.runtime.dfa.DFA;
+import org.stella.eval.Eval;
 import org.stella.typecheck.TypeCheck;
-import org.syntax.stella.*;
-import org.syntax.stella.Absyn.*;
-import org.stella.eval.*;
+import org.syntax.stella.Absyn.Expr;
+import org.syntax.stella.Absyn.Program;
+import org.syntax.stella.PrettyPrinter;
+import org.syntax.stella.stellaLexer;
+import org.syntax.stella.stellaParser;
 
 public class Main
 {
@@ -61,7 +72,8 @@ public class Main
             
             TypeCheck.typecheckProgram(ast);
 
-            if (args.length > 0) {
+            // Only attempt execution if we have a file argument AND input is available
+            if (args.length > 0 && System.in.available() > 0) {
                 stellaLexer l;
                 stellaParser p;
                 l = new stellaLexer(new ANTLRInputStream(new InputStreamReader(System.in)));

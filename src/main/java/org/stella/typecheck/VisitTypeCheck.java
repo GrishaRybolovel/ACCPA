@@ -32,6 +32,30 @@ public class VisitTypeCheck {
         return keys.toString();
     }
 
+    public Type findVariantFieldType(TypeVariant variantType, String fieldName) {
+        for (org.syntax.stella.Absyn.VariantFieldType fieldType : variantType.listvariantfieldtype_) {
+            if (fieldType instanceof org.syntax.stella.Absyn.AVariantFieldType) {
+                org.syntax.stella.Absyn.AVariantFieldType afieldType = (org.syntax.stella.Absyn.AVariantFieldType) fieldType;
+                if (afieldType.stellaident_.equals(fieldName)) {
+                    if (afieldType.optionaltyping_ instanceof org.syntax.stella.Absyn.SomeTyping) {
+                        return ((org.syntax.stella.Absyn.SomeTyping) afieldType.optionaltyping_).type_;
+                    } else {
+                        // Field has no explicit type, return null or a default type
+                        return null;
+                    }
+                }
+            }
+        }
+        return null; // Field not found
+    }
+
+    public void checkUnexpectedVariant(Type actualType, Type expectedType, String context) {
+        if (actualType instanceof TypeVariant && !(expectedType instanceof TypeVariant)) {
+            typeError("ERROR_UNEXPECTED_VARIANT", 
+                "Unexpected variant expression found where " + expectedType + " was expected in " + context);
+        }
+    }
+
     public static class TypeEnv {
 
         private Map<String, Type> map;
@@ -53,10 +77,10 @@ public class VisitTypeCheck {
 
         public Type lookup(String name) {
             for (String key : map.keySet()) {
-                System.err.println("[Lookup] Comparing lookup name '" + name + "' with key '" + key + "'" + name.equals(key));
+                //System.err.println("[Lookup] Comparing lookup name '" + name + "' with key '" + key + "'" + name.equals(key));
             }
             if (map.containsKey(name)) {
-                System.err.println("[Lookup] Found var '" + name + "' with type '" + map.get(name));
+                //System.err.println("[Lookup] Found var '" + name + "' with type '" + map.get(name));
                 return map.get(name);
             } else if (parent != null) {
                 return parent.lookup(name);
@@ -73,6 +97,36 @@ public class VisitTypeCheck {
         public TypeEnvWithExpectedSum(TypeEnv parent, TypeSum expectedSum) {
             super(parent);
             this.expectedSum = expectedSum;
+        }
+    }
+
+    public class TypeEnvWithExpectedRecord extends VisitTypeCheck.TypeEnv {
+
+        public final TypeRecord expectedRecord;
+
+        public TypeEnvWithExpectedRecord(TypeEnv parent, TypeRecord expectedRecord) {
+            super(parent);
+            this.expectedRecord = expectedRecord;
+        }
+    }
+
+    public class TypeEnvWithExpectedVariant extends VisitTypeCheck.TypeEnv {
+
+        public final TypeVariant expectedVariant;
+
+        public TypeEnvWithExpectedVariant(TypeEnv parent, TypeVariant expectedVariant) {
+            super(parent);
+            this.expectedVariant = expectedVariant;
+        }
+    }
+
+    public class TypeEnvWithExpectedList extends VisitTypeCheck.TypeEnv {
+
+        public final TypeList expectedList;
+
+        public TypeEnvWithExpectedList(TypeEnv parent, TypeList expectedList) {
+            super(parent);
+            this.expectedList = expectedList;
         }
     }
 
@@ -116,6 +170,155 @@ public class VisitTypeCheck {
             return typeEquals(tt1.listtype_.get(0), tt2.listtype_.get(0))
                     && typeEquals(tt1.listtype_.get(1), tt2.listtype_.get(1));
         }
+        if (t1 instanceof TypeSum) {
+            TypeSum ts1 = (TypeSum) t1;
+            TypeSum ts2 = (TypeSum) t2;
+            return typeEquals(ts1.type_1, ts2.type_1) && typeEquals(ts1.type_2, ts2.type_2);
+        }
+        if (t1 instanceof TypeList) {
+            TypeList tl1 = (TypeList) t1;
+            TypeList tl2 = (TypeList) t2;
+            return typeEquals(tl1.type_, tl2.type_);
+        }
+        if (t1 instanceof TypeRecord) {
+            TypeRecord tr1 = (TypeRecord) t1;
+            TypeRecord tr2 = (TypeRecord) t2;
+            if (tr1.listrecordfieldtype_.size() != tr2.listrecordfieldtype_.size()) {
+                return false;
+            }
+            // Check that all fields have the same names and types
+            for (int i = 0; i < tr1.listrecordfieldtype_.size(); i++) {
+                org.syntax.stella.Absyn.RecordFieldType field1 = tr1.listrecordfieldtype_.get(i);
+                org.syntax.stella.Absyn.RecordFieldType field2 = tr2.listrecordfieldtype_.get(i);
+                if (field1 instanceof org.syntax.stella.Absyn.ARecordFieldType && 
+                    field2 instanceof org.syntax.stella.Absyn.ARecordFieldType) {
+                    org.syntax.stella.Absyn.ARecordFieldType afield1 = (org.syntax.stella.Absyn.ARecordFieldType) field1;
+                    org.syntax.stella.Absyn.ARecordFieldType afield2 = (org.syntax.stella.Absyn.ARecordFieldType) field2;
+                    if (!afield1.stellaident_.equals(afield2.stellaident_) || 
+                        !typeEquals(afield1.type_, afield2.type_)) {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (t1 instanceof TypeRef) {
+            TypeRef tr1 = (TypeRef) t1;
+            TypeRef tr2 = (TypeRef) t2;
+            return typeEquals(tr1.type_, tr2.type_);
+        }
+        if (t1 instanceof TypeVariant) {
+            TypeVariant tv1 = (TypeVariant) t1;
+            TypeVariant tv2 = (TypeVariant) t2;
+            
+            // For structural subtyping, we need to check both directions
+            // Two variants are compatible if one is a subtype of the other
+            
+            // Check if tv1 has all fields from tv2
+            boolean tv1HasAllTv2Fields = true;
+            for (org.syntax.stella.Absyn.VariantFieldType field2 : tv2.listvariantfieldtype_) {
+                if (field2 instanceof org.syntax.stella.Absyn.AVariantFieldType) {
+                    org.syntax.stella.Absyn.AVariantFieldType afield2 = (org.syntax.stella.Absyn.AVariantFieldType) field2;
+                    
+                    // Find matching field in tv1
+                    boolean found = false;
+                    for (org.syntax.stella.Absyn.VariantFieldType field1 : tv1.listvariantfieldtype_) {
+                        if (field1 instanceof org.syntax.stella.Absyn.AVariantFieldType) {
+                            org.syntax.stella.Absyn.AVariantFieldType afield1 = (org.syntax.stella.Absyn.AVariantFieldType) field1;
+                            if (afield1.stellaident_.equals(afield2.stellaident_)) {
+                                found = true;
+                                
+                                // Compare types
+                                Type type1 = null;
+                                Type type2 = null;
+                                
+                                if (afield1.optionaltyping_ instanceof org.syntax.stella.Absyn.SomeTyping) {
+                                    type1 = ((org.syntax.stella.Absyn.SomeTyping) afield1.optionaltyping_).type_;
+                                }
+                                if (afield2.optionaltyping_ instanceof org.syntax.stella.Absyn.SomeTyping) {
+                                    type2 = ((org.syntax.stella.Absyn.SomeTyping) afield2.optionaltyping_).type_;
+                                }
+                                
+                                // If both have types, they must be equal
+                                if (type1 != null && type2 != null) {
+                                    if (!typeEquals(type1, type2)) {
+                                        tv1HasAllTv2Fields = false;
+                                        break;
+                                    }
+                                }
+                                // If one has type and other doesn't, they're not compatible
+                                else if ((type1 != null) != (type2 != null)) {
+                                    tv1HasAllTv2Fields = false;
+                                    break;
+                                }
+                                
+                                break;
+                            }
+                        }
+                    }
+                    
+                    if (!found) {
+                        tv1HasAllTv2Fields = false;
+                        break;
+                    }
+                }
+            }
+            
+            // Check if tv2 has all fields from tv1
+            boolean tv2HasAllTv1Fields = true;
+            for (org.syntax.stella.Absyn.VariantFieldType field1 : tv1.listvariantfieldtype_) {
+                if (field1 instanceof org.syntax.stella.Absyn.AVariantFieldType) {
+                    org.syntax.stella.Absyn.AVariantFieldType afield1 = (org.syntax.stella.Absyn.AVariantFieldType) field1;
+                    
+                    // Find matching field in tv2
+                    boolean found = false;
+                    for (org.syntax.stella.Absyn.VariantFieldType field2 : tv2.listvariantfieldtype_) {
+                        if (field2 instanceof org.syntax.stella.Absyn.AVariantFieldType) {
+                            org.syntax.stella.Absyn.AVariantFieldType afield2 = (org.syntax.stella.Absyn.AVariantFieldType) field2;
+                            if (afield2.stellaident_.equals(afield1.stellaident_)) {
+                                found = true;
+                                
+                                // Compare types
+                                Type type1 = null;
+                                Type type2 = null;
+                                
+                                if (afield1.optionaltyping_ instanceof org.syntax.stella.Absyn.SomeTyping) {
+                                    type1 = ((org.syntax.stella.Absyn.SomeTyping) afield1.optionaltyping_).type_;
+                                }
+                                if (afield2.optionaltyping_ instanceof org.syntax.stella.Absyn.SomeTyping) {
+                                    type2 = ((org.syntax.stella.Absyn.SomeTyping) afield2.optionaltyping_).type_;
+                                }
+                                
+                                // If both have types, they must be equal
+                                if (type1 != null && type2 != null) {
+                                    if (!typeEquals(type1, type2)) {
+                                        tv2HasAllTv1Fields = false;
+                                        break;
+                                    }
+                                }
+                                // If one has type and other doesn't, they're not compatible
+                                else if ((type1 != null) != (type2 != null)) {
+                                    tv2HasAllTv1Fields = false;
+                                    break;
+                                }
+                                
+                                break;
+                            }
+                        }
+                    }
+                    
+                    if (!found) {
+                        tv2HasAllTv1Fields = false;
+                        break;
+                    }
+                }
+            }
+            
+            // Two variants are compatible if one is a subtype of the other
+            return tv1HasAllTv2Fields || tv2HasAllTv1Fields;
+        }
         return t1.equals(t2);
     }
 
@@ -147,7 +350,7 @@ public class VisitTypeCheck {
                     globalEnv.put(f.stellaident_, funType);
                 }
             }
-            System.err.println("[ProgramVisitor] Global environment keys after pre-pass: " + effectiveKeys(globalEnv));
+            //System.err.println("[ProgramVisitor] Global environment keys after pre-pass: " + effectiveKeys(globalEnv));
             for (org.syntax.stella.Absyn.Decl d : p.listdecl_) {
                 d.accept(new DeclVisitor<R, A>(), (A) globalEnv);
             }
@@ -192,8 +395,7 @@ public class VisitTypeCheck {
 
             Type paramType = (Type) paramDecl.accept(new ParamDeclVisitor<Type, A>(), arg);
 
-            System.err.println("Param name: " + paramName);
-
+            //System.err.println("Param name: " + paramName);
             if (!(p.returntype_ instanceof org.syntax.stella.Absyn.SomeReturnType)) {
                 typeError("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION",
                         "Function " + p.stellaident_ + " must declare a return type.");
@@ -203,9 +405,16 @@ public class VisitTypeCheck {
             TypeEnv env = (TypeEnv) arg;
             TypeEnv newEnv = new TypeEnv(env);
             newEnv.put(paramName, paramType);
-            System.err.println("[DeclFun] Environment for function '" + p.stellaident_ + "': " + newEnv.map.keySet());
+            //System.err.println("[DeclFun] Environment for function '" + p.stellaident_ + "': " + newEnv.map.keySet());
 
-            Type bodyType = (Type) p.expr_.accept(new ExprVisitor<Type, TypeEnv>(), newEnv);
+            // If return type is a sum type, create TypeEnvWithExpectedSum
+            Type bodyType;
+            if (declaredReturnType instanceof TypeSum) {
+                TypeEnvWithExpectedSum envWithExpectedSum = new TypeEnvWithExpectedSum(newEnv, (TypeSum) declaredReturnType);
+                bodyType = (Type) p.expr_.accept(new ExprVisitor<Type, TypeEnv>(), envWithExpectedSum);
+            } else {
+                bodyType = (Type) p.expr_.accept(new ExprVisitor<Type, TypeEnv>(), newEnv);
+            }
 
             if (!typeEquals(bodyType, declaredReturnType)) {
                 typeError("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION",
@@ -251,7 +460,9 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.DeclExceptionType p, A arg) {
             /* Code for DeclExceptionType goes here */
-            p.type_.accept(new TypeVisitor<R, A>(), arg);
+            Type exceptionType = (Type) p.type_.accept(new TypeVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            // Store the exception type globally for use by Throw, TryCatch, TryWith
+            globalEnv.put("__exception_type__", exceptionType);
             return null;
         }
 
@@ -370,18 +581,20 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.TypeRecord p, A arg) {
             /* Code for TypeRecord goes here */
-            for (org.syntax.stella.Absyn.RecordFieldType x : p.listrecordfieldtype_) {
-                x.accept(new RecordFieldTypeVisitor<R, A>(), arg);
+            // Type check all field types
+            for (org.syntax.stella.Absyn.RecordFieldType fieldType : p.listrecordfieldtype_) {
+                fieldType.accept(new RecordFieldTypeVisitor<Type, TypeEnv>(), (TypeEnv) arg);
             }
-            return null;
+            return (R) p;
         }
 
         public R visit(org.syntax.stella.Absyn.TypeVariant p, A arg) {
             /* Code for TypeVariant goes here */
-            for (org.syntax.stella.Absyn.VariantFieldType x : p.listvariantfieldtype_) {
-                x.accept(new VariantFieldTypeVisitor<R, A>(), arg);
+            // Type check all variant field types
+            for (org.syntax.stella.Absyn.VariantFieldType fieldType : p.listvariantfieldtype_) {
+                fieldType.accept(new VariantFieldTypeVisitor<Type, TypeEnv>(), (TypeEnv) arg);
             }
-            return null;
+            return (R) p;
         }
 
         public R visit(org.syntax.stella.Absyn.TypeList p, A arg) {
@@ -417,8 +630,8 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.TypeRef p, A arg) {
             /* Code for TypeRef goes here */
-            p.type_.accept(new TypeVisitor<R, A>(), arg);
-            return null;
+            Type innerType = (Type) p.type_.accept(new TypeVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            return (R) new TypeRef(innerType);
         }
 
         public R visit(org.syntax.stella.Absyn.TypeVar p, A arg) {
@@ -452,6 +665,18 @@ public class VisitTypeCheck {
                 }
             }
 
+            // Handle PatternVariant
+            if (p.pattern_ instanceof org.syntax.stella.Absyn.PatternVariant) {
+                // For PatternVariant, we need to pass the expected variant type to the pattern visitor
+                if (env instanceof TypeEnvWithExpectedVariant) {
+                    TypeEnvWithExpectedVariant envEx = (TypeEnvWithExpectedVariant) env;
+                    // The PatternVariant visitor will handle the variable binding
+                    Type patternType = (Type) p.pattern_.accept(new PatternVisitor<Type, TypeEnv>(), env);
+                } else {
+                    typeError("ERROR_UNEXPECTED_PATTERN_FOR_TYPE", "PatternVariant requires an expected variant type in context.");
+                }
+            }
+
             Type branchType = (Type) p.expr_.accept(new ExprVisitor<Type, TypeEnv>(), newEnv);
             return (R) branchType;
         }
@@ -466,8 +691,8 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.SomeTyping p, A arg) {
             /* Code for SomeTyping goes here */
-            p.type_.accept(new TypeVisitor<R, A>(), arg);
-            return null;
+            Type typingType = (Type) p.type_.accept(new TypeVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            return (R) typingType;
         }
     }
 
@@ -480,8 +705,8 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.SomePatternData p, A arg) {
             /* Code for SomePatternData goes here */
-            p.pattern_.accept(new PatternVisitor<R, A>(), arg);
-            return null;
+            Type patternType = (Type) p.pattern_.accept(new PatternVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            return (R) patternType;
         }
     }
 
@@ -494,8 +719,8 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.SomeExprData p, A arg) {
             /* Code for SomeExprData goes here */
-            p.expr_.accept(new ExprVisitor<R, A>(), arg);
-            return null;
+            Type exprType = (Type) p.expr_.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            return (R) exprType;
         }
     }
 
@@ -518,8 +743,44 @@ public class VisitTypeCheck {
         public R visit(org.syntax.stella.Absyn.PatternVariant p, A arg) {
             /* Code for PatternVariant goes here */
             //p.stellaident_;
-            p.patterndata_.accept(new PatternDataVisitor<R, A>(), arg);
-            return null;
+            
+            // For pattern matching, we need to handle variable binding
+            // If the pattern data contains a variable pattern, bind it to the expected type
+            if (p.patterndata_ instanceof org.syntax.stella.Absyn.SomePatternData) {
+                org.syntax.stella.Absyn.SomePatternData spd = (org.syntax.stella.Absyn.SomePatternData) p.patterndata_;
+                if (spd.pattern_ instanceof org.syntax.stella.Absyn.PatternVar) {
+                    org.syntax.stella.Absyn.PatternVar pv = (org.syntax.stella.Absyn.PatternVar) spd.pattern_;
+                    
+                    // Get the expected variant type from context
+                    if (arg instanceof TypeEnvWithExpectedVariant) {
+                        TypeVariant expectedVariant = ((TypeEnvWithExpectedVariant) arg).expectedVariant;
+                        Type fieldType = findVariantFieldType(expectedVariant, p.stellaident_);
+                        
+                        if (fieldType != null) {
+                            // Bind the variable to the correct field type
+                            ((TypeEnv) arg).put(pv.stellaident_, fieldType);
+                        } else {
+                            // Field not found in expected variant type
+                            typeError("ERROR_UNEXPECTED_FIELD_ACCESS", 
+                                "Field '" + p.stellaident_ + "' not found in expected variant type.");
+                        }
+                    } else {
+                        // No expected variant type in context
+                        typeError("ERROR_UNEXPECTED_PATTERN_FOR_TYPE", 
+                            "PatternVariant requires an expected variant type in context.");
+                    }
+                }
+            }
+            
+            // Process the pattern data to get its type
+            Type patternDataType = (Type) p.patterndata_.accept(new PatternDataVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            
+            // Create a TypeVariant with the field name and type
+            ListVariantFieldType variantFields = new ListVariantFieldType();
+            variantFields.add(new org.syntax.stella.Absyn.AVariantFieldType(p.stellaident_, 
+                new org.syntax.stella.Absyn.SomeTyping(patternDataType)));
+            
+            return (R) new TypeVariant(variantFields);
         }
 
         public R visit(org.syntax.stella.Absyn.PatternInl p, A arg) {
@@ -551,10 +812,17 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.PatternRecord p, A arg) {
             /* Code for PatternRecord goes here */
+            if (!(arg instanceof TypeEnvWithExpectedRecord)) {
+                typeError("ERROR_UNEXPECTED_RECORD", "PatternRecord requires an expected record type in context.");
+            }
+            TypeRecord expected = ((TypeEnvWithExpectedRecord) arg).expectedRecord;
+            
+            // Process all labelled patterns
             for (org.syntax.stella.Absyn.LabelledPattern x : p.listlabelledpattern_) {
                 x.accept(new LabelledPatternVisitor<R, A>(), arg);
             }
-            return null;
+            
+            return (R) expected;
         }
 
         public R visit(org.syntax.stella.Absyn.PatternList p, A arg) {
@@ -605,8 +873,26 @@ public class VisitTypeCheck {
             if (arg instanceof TypeEnvWithExpectedSum) {
                 TypeSum expected = ((TypeEnvWithExpectedSum) arg).expectedSum;
                 return (R) expected;
+            } else if (arg instanceof TypeEnvWithExpectedVariant) {
+                TypeEnv env = (TypeEnv) arg;
+                Type varType = env.lookup(p.stellaident_);
+                if (varType != null) {
+                    return (R) varType;
+                } else {
+                    typeError("ERROR_UNDEFINED_VARIABLE", "Variable " + p.stellaident_ + " is undefined.");
+                    return null;
+                }
+            } else if (arg instanceof TypeEnv) {
+                // For exception patterns, get the exception type from global environment
+                Type exceptionType = globalEnv.lookup("__exception_type__");
+                if (exceptionType != null) {
+                    return (R) exceptionType;
+                } else {
+                    typeError("ERROR_EXCEPTION_TYPE_NOT_DECLARED", "Exception type must be declared before using pattern variables.");
+                    return null;
+                }
             }
-            typeError("ERROR_UNEXPECTED_PATTERN_FOR_TYPE", "PatternVar requires an expected sum type.");
+            typeError("ERROR_UNEXPECTED_PATTERN_FOR_TYPE", "PatternVar requires an expected sum type or variant type.");
             return null;
         }
     }
@@ -625,9 +911,8 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.ABinding p, A arg) {
             /* Code for ABinding goes here */
-            //p.stellaident_;
-            p.expr_.accept(new ExprVisitor<R, A>(), arg);
-            return null;
+            Type exprType = (Type) p.expr_.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            return (R) exprType;
         }
     }
 
@@ -635,9 +920,20 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.Sequence p, A arg) {
             /* Code for Sequence goes here */
-            p.expr_1.accept(new ExprVisitor<R, A>(), arg);
-            p.expr_2.accept(new ExprVisitor<R, A>(), arg);
-            return null;
+            // Type check the first expression (its result is discarded)
+            Type firstType = (Type) p.expr_1.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            
+            // The first expression must have type Unit (its value is discarded)
+            if (!(firstType instanceof TypeUnit)) {
+                typeError("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", 
+                    "First expression in sequence must have type Unit, but got " + firstType);
+            }
+            
+            // Type check the second expression (its result becomes the result of the sequence)
+            Type secondType = (Type) p.expr_2.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            
+            // Return the type of the second expression
+            return (R) secondType;
         }
 
         public R visit(org.syntax.stella.Absyn.Let p, A arg) {
@@ -670,9 +966,21 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.Assign p, A arg) {
             /* Code for Assign goes here */
-            p.expr_1.accept(new ExprVisitor<R, A>(), arg);
-            p.expr_2.accept(new ExprVisitor<R, A>(), arg);
-            return null;
+            Type refType = (Type) p.expr_1.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            Type valueType = (Type) p.expr_2.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            
+            if (!(refType instanceof TypeRef)) {
+                typeError("ERROR_NOT_A_REFERENCE", "Assign left-hand side must be a reference.");
+            }
+            
+            TypeRef tr = (TypeRef) refType;
+            if (!typeEquals(valueType, tr.type_)) {
+                typeError("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", 
+                    "Assign value type (" + valueType + 
+                    ") does not match reference type (" + tr.type_ + ").");
+            }
+            
+            return (R) new TypeUnit();
         }
 
         public R visit(org.syntax.stella.Absyn.If p, A arg) {
@@ -683,7 +991,83 @@ public class VisitTypeCheck {
             }
             Type thenType = (Type) p.expr_2.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
             Type elseType = (Type) p.expr_3.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            
+            // Handle sum type unification
+            if (thenType instanceof TypeSum && elseType instanceof TypeSum) {
+                TypeSum thenSum = (TypeSum) thenType;
+                TypeSum elseSum = (TypeSum) elseType;
+                
+                // Simple unification logic for placeholder types
+                // Case 1: TypeSum(Nat, TypeUnit()) + TypeSum(TypeUnit(), Unit)
+                // Should become: TypeSum(Nat, Unit)
+                if (thenSum.type_2 instanceof TypeUnit && elseSum.type_1 instanceof TypeUnit) {
+                    return (R) new TypeSum(thenSum.type_1, elseSum.type_2);
+                }
+                // Case 2: TypeSum(TypeUnit(), Nat) + TypeSum(Unit, TypeUnit())
+                // Should become: TypeSum(Unit, Nat)
+                else if (thenSum.type_1 instanceof TypeUnit && elseSum.type_2 instanceof TypeUnit) {
+                    return (R) new TypeSum(elseSum.type_1, thenSum.type_2);
+                }
+                // Case 3: Both sides are identical
+                else if (typeEquals(thenSum.type_1, elseSum.type_1) && typeEquals(thenSum.type_2, elseSum.type_2)) {
+                    return (R) thenSum;
+                }
+                // Case 4: One side has both placeholders, use the other side
+                else if (thenSum.type_1 instanceof TypeUnit && thenSum.type_2 instanceof TypeUnit) {
+                    return (R) elseSum;
+                }
+                else if (elseSum.type_1 instanceof TypeUnit && elseSum.type_2 instanceof TypeUnit) {
+                    return (R) thenSum;
+                }
+            }
+            
+            // Handle variant type unification
+            if (thenType instanceof TypeVariant && elseType instanceof TypeVariant) {
+                TypeVariant thenVariant = (TypeVariant) thenType;
+                TypeVariant elseVariant = (TypeVariant) elseType;
+                
+                // For variants in If expressions, we need to create a union type
+                // that contains all fields from both variants
+                ListVariantFieldType unionFields = new ListVariantFieldType();
+                
+                // Add all fields from thenVariant
+                for (org.syntax.stella.Absyn.VariantFieldType field : thenVariant.listvariantfieldtype_) {
+                    unionFields.add(field);
+                }
+                
+                // Add all fields from elseVariant that don't already exist
+                for (org.syntax.stella.Absyn.VariantFieldType field2 : elseVariant.listvariantfieldtype_) {
+                    if (field2 instanceof org.syntax.stella.Absyn.AVariantFieldType) {
+                        org.syntax.stella.Absyn.AVariantFieldType afield2 = (org.syntax.stella.Absyn.AVariantFieldType) field2;
+                        
+                        // Check if this field already exists
+                        boolean exists = false;
+                        for (org.syntax.stella.Absyn.VariantFieldType field1 : unionFields) {
+                            if (field1 instanceof org.syntax.stella.Absyn.AVariantFieldType) {
+                                org.syntax.stella.Absyn.AVariantFieldType afield1 = (org.syntax.stella.Absyn.AVariantFieldType) field1;
+                                if (afield1.stellaident_.equals(afield2.stellaident_)) {
+                                    exists = true;
+                                    break;
+                                }
+                            }
+                        }
+                        
+                        if (!exists) {
+                            unionFields.add(field2);
+                        }
+                    }
+                }
+                
+                TypeVariant unionType = new TypeVariant(unionFields);
+                return (R) unionType;
+            }
+            
+            // If we reach here, either no sum types or unification failed
             if (!typeEquals(thenType, elseType)) {
+                // Check for ERROR_UNEXPECTED_VARIANT before the general error
+                checkUnexpectedVariant(thenType, elseType, "if-then-else expression");
+                checkUnexpectedVariant(elseType, thenType, "if-then-else expression");
+                
                 typeError("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", "Then and else branches must have the same type.");
             }
             return (R) thenType;
@@ -742,7 +1126,7 @@ public class VisitTypeCheck {
                         "Type ascription error: expression has type " + exprType
                         + " but was ascribed type " + ascribedType + ".");
             }
-            
+
             return (R) ascribedType;
         }
 
@@ -760,7 +1144,7 @@ public class VisitTypeCheck {
             }
 
             TypeEnv outerEnv = (TypeEnv) arg;
-            System.err.println("[Abstraction] Outer environment keys: " + outerEnv.map.keySet());
+            //System.err.println("[Abstraction] Outer environment keys: " + outerEnv.map.keySet());
 
             org.syntax.stella.Absyn.AParamDecl param = (org.syntax.stella.Absyn.AParamDecl) p.listparamdecl_.get(0);
             String paramName = param.stellaident_;
@@ -768,7 +1152,7 @@ public class VisitTypeCheck {
 
             TypeEnv newEnv = new TypeEnv(outerEnv);
             newEnv.put(paramName, paramType);
-            System.err.println("[Abstraction] New environment after adding parameter '" + paramName + "': " + effectiveKeys(newEnv));
+            //System.err.println("[Abstraction] New environment after adding parameter '" + paramName + "': " + effectiveKeys(newEnv));
 
             Type bodyType = (Type) p.expr_.accept(new ExprVisitor<Type, TypeEnv>(), newEnv);
             ListType lt = new ListType();
@@ -780,21 +1164,129 @@ public class VisitTypeCheck {
         public R visit(org.syntax.stella.Absyn.Variant p, A arg) {
             /* Code for Variant goes here */
             //p.stellaident_;
-            p.exprdata_.accept(new ExprDataVisitor<R, A>(), arg);
-            return null;
+            Type exprDataType = (Type) p.exprdata_.accept(new ExprDataVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            
+            // Check if we have an expected type context
+            TypeEnv env = (TypeEnv) arg;
+            Type expectedType = null;
+            
+            if (env instanceof TypeEnvWithExpectedVariant) {
+                TypeEnvWithExpectedVariant variantEnv = (TypeEnvWithExpectedVariant) env;
+                expectedType = variantEnv.expectedVariant;
+            }
+            
+            // Create a TypeVariant with the field name and type
+            ListVariantFieldType variantFields = new ListVariantFieldType();
+            variantFields.add(new org.syntax.stella.Absyn.AVariantFieldType(p.stellaident_, 
+                new org.syntax.stella.Absyn.SomeTyping(exprDataType)));
+            
+            TypeVariant variantType = new TypeVariant(variantFields);
+            
+            // Check for ERROR_AMBIGUOUS_VARIANT_TYPE
+            if (expectedType == null) {
+                // typeError("ERROR_AMBIGUOUS_VARIANT_TYPE", 
+                //     "Variant type cannot be inferred, type ascription required.");
+            }
+            
+            // Check for ERROR_UNEXPECTED_VARIANT_LABEL
+            if (expectedType instanceof TypeVariant) {
+                TypeVariant expectedVariant = (TypeVariant) expectedType;
+                boolean labelFound = false;
+                
+                for (org.syntax.stella.Absyn.VariantFieldType field : expectedVariant.listvariantfieldtype_) {
+                    if (field instanceof org.syntax.stella.Absyn.AVariantFieldType) {
+                        org.syntax.stella.Absyn.AVariantFieldType afield = (org.syntax.stella.Absyn.AVariantFieldType) field;
+                        if (afield.stellaident_.equals(p.stellaident_)) {
+                            labelFound = true;
+                            break;
+                        }
+                    }
+                }
+                
+                if (!labelFound) {
+                    typeError("ERROR_UNEXPECTED_VARIANT_LABEL", 
+                        "Variant label '" + p.stellaident_ + "' does not match any labels in expected variant type.");
+                }
+            }
+            
+            return (R) variantType;
         }
 
         public R visit(org.syntax.stella.Absyn.Match p, A arg) {
             /* Code for Match goes here */
             Type scrutineeType = (Type) p.expr_.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
-            if (!(scrutineeType instanceof TypeSum)) {
-                typeError("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", "Match expression expects a sum type, found: " + scrutineeType);
-            }
-            TypeSum sumType = (TypeSum) scrutineeType;
-            TypeEnv extendedEnv = new TypeEnvWithExpectedSum((TypeEnv) arg, sumType);
-
+            
             if (p.listmatchcase_.isEmpty()) {
                 typeError("ERROR_ILLEGAL_EMPTY_MATCHING", "Match expression must have at least one case.");
+            }
+
+            TypeEnv extendedEnv;
+            
+            // Handle sum types
+            if (scrutineeType instanceof TypeSum) {
+                TypeSum sumType = (TypeSum) scrutineeType;
+                extendedEnv = new TypeEnvWithExpectedSum((TypeEnv) arg, sumType);
+                
+                // Check pattern exhaustiveness for sum types
+                boolean hasInlPattern = false;
+                boolean hasInrPattern = false;
+                
+                for (MatchCase mc : p.listmatchcase_) {
+                    if (mc instanceof org.syntax.stella.Absyn.AMatchCase) {
+                        org.syntax.stella.Absyn.AMatchCase amc = (org.syntax.stella.Absyn.AMatchCase) mc;
+                        if (amc.pattern_ instanceof org.syntax.stella.Absyn.PatternInl) {
+                            hasInlPattern = true;
+                        } else if (amc.pattern_ instanceof org.syntax.stella.Absyn.PatternInr) {
+                            hasInrPattern = true;
+                        }
+                    }
+                }
+                
+                if (!hasInlPattern || !hasInrPattern) {
+                    typeError("ERROR_NONEXHAUSTIVE_MATCH_PATTERNS", 
+                        "Match expression for sum type must have both inl and inr patterns.");
+                }
+            }
+            // Handle list types
+            else if (scrutineeType instanceof TypeList) {
+                extendedEnv = (TypeEnv) arg;
+                
+                // Check pattern exhaustiveness for lists
+                boolean hasEmptyPattern = false;
+                boolean hasConsPattern = false;
+                
+                for (MatchCase mc : p.listmatchcase_) {
+                    if (mc instanceof org.syntax.stella.Absyn.AMatchCase) {
+                        org.syntax.stella.Absyn.AMatchCase amc = (org.syntax.stella.Absyn.AMatchCase) mc;
+                        if (amc.pattern_ instanceof org.syntax.stella.Absyn.PatternList) {
+                            hasEmptyPattern = true;
+                        } else if (amc.pattern_ instanceof org.syntax.stella.Absyn.PatternCons) {
+                            hasConsPattern = true;
+                        }
+                    }
+                }
+                
+                if (!hasEmptyPattern || !hasConsPattern) {
+                    typeError("ERROR_NONEXHAUSTIVE_MATCH_PATTERNS", 
+                        "Match expression for list type must have both empty list and cons patterns.");
+                }
+            }
+            // Handle record types
+            else if (scrutineeType instanceof TypeRecord) {
+                TypeRecord recordType = (TypeRecord) scrutineeType;
+                extendedEnv = new TypeEnvWithExpectedRecord((TypeEnv) arg, recordType);
+                
+            }
+            // Handle variant types
+            else if (scrutineeType instanceof TypeVariant) {
+                TypeVariant variantType = (TypeVariant) scrutineeType;
+                extendedEnv = new TypeEnvWithExpectedVariant((TypeEnv) arg, variantType);
+                
+            }
+            else {
+                typeError("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", 
+                    "Match expression expects a sum type, list type, record type, or variant type, found: " + scrutineeType);
+                return null;
             }
 
             Type commonType = null;
@@ -812,7 +1304,13 @@ public class VisitTypeCheck {
         public R visit(org.syntax.stella.Absyn.List p, A arg) {
             /* Code for List goes here */
             if (p.listexpr_.isEmpty()) {
-                typeError("ERROR_AMBIGUOUS_LIST_TYPE", "Empty list literal without an explicit type ascription.");
+                // Check if we have an expected list type in context
+                if (arg instanceof TypeEnvWithExpectedList) {
+                    TypeList expectedList = ((TypeEnvWithExpectedList) arg).expectedList;
+                    return (R) expectedList;
+                } else {
+                    typeError("ERROR_AMBIGUOUS_LIST_TYPE", "Empty list literal without an explicit type ascription.");
+                }
             }
             Type firstType = (Type) p.listexpr_.get(0).accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
             for (int i = 1; i < p.listexpr_.size(); i++) {
@@ -868,14 +1366,20 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.Ref p, A arg) {
             /* Code for Ref goes here */
-            p.expr_.accept(new ExprVisitor<R, A>(), arg);
-            return null;
+            Type exprType = (Type) p.expr_.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            return (R) new TypeRef(exprType);
         }
 
         public R visit(org.syntax.stella.Absyn.Deref p, A arg) {
             /* Code for Deref goes here */
-            p.expr_.accept(new ExprVisitor<R, A>(), arg);
-            return null;
+            Type refType = (Type) p.expr_.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            
+            if (!(refType instanceof TypeRef)) {
+                typeError("ERROR_NOT_A_REFERENCE", "Deref applied to a non-reference expression.");
+            }
+            
+            TypeRef tr = (TypeRef) refType;
+            return (R) tr.type_;
         }
 
         public R visit(org.syntax.stella.Absyn.Application p, A arg) {
@@ -894,6 +1398,9 @@ public class VisitTypeCheck {
             Type paramType = tf.listtype_.get(0);
             Type argType = (Type) p.listexpr_.get(0).accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
             if (!typeEquals(argType, paramType)) {
+                // Check for ERROR_UNEXPECTED_VARIANT before the general error
+                checkUnexpectedVariant(argType, paramType, "function argument");
+                
                 typeError("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", "Argument type does not match parameter type.");
             }
             return (R) tf.type_;
@@ -910,8 +1417,26 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.DotRecord p, A arg) {
             /* Code for DotRecord goes here */
-            p.expr_.accept(new ExprVisitor<R, A>(), arg);
-            //p.stellaident_;
+            Type recordType = (Type) p.expr_.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            
+            if (!(recordType instanceof TypeRecord)) {
+                typeError("ERROR_NOT_A_RECORD", "DotRecord applied to a non-record expression.");
+            }
+            
+            TypeRecord tr = (TypeRecord) recordType;
+            
+            // Find the field with the given name
+            for (org.syntax.stella.Absyn.RecordFieldType fieldType : tr.listrecordfieldtype_) {
+                if (fieldType instanceof org.syntax.stella.Absyn.ARecordFieldType) {
+                    org.syntax.stella.Absyn.ARecordFieldType afieldType = (org.syntax.stella.Absyn.ARecordFieldType) fieldType;
+                    if (afieldType.stellaident_.equals(p.stellaident_)) {
+                        return (R) afieldType.type_;
+                    }
+                }
+            }
+            
+            typeError("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", 
+                "Field '" + p.stellaident_ + "' not found in record type.");
             return null;
         }
 
@@ -950,16 +1475,36 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.Record p, A arg) {
             /* Code for Record goes here */
-            for (org.syntax.stella.Absyn.Binding x : p.listbinding_) {
-                x.accept(new BindingVisitor<R, A>(), arg);
+            // Type check all bindings and collect field types
+            ListType fieldTypes = new ListType();
+            for (org.syntax.stella.Absyn.Binding binding : p.listbinding_) {
+                Type exprType = (Type) binding.accept(new BindingVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+                fieldTypes.add(exprType);
             }
-            return null;
+            
+            // Create TypeRecord with the same field names and types
+            ListRecordFieldType recordFieldTypes = new ListRecordFieldType();
+            for (int i = 0; i < p.listbinding_.size(); i++) {
+                org.syntax.stella.Absyn.Binding binding = p.listbinding_.get(i);
+                if (binding instanceof org.syntax.stella.Absyn.ABinding) {
+                    org.syntax.stella.Absyn.ABinding abinding = (org.syntax.stella.Absyn.ABinding) binding;
+                    Type fieldType = fieldTypes.get(i);
+                    recordFieldTypes.add(new org.syntax.stella.Absyn.ARecordFieldType(abinding.stellaident_, fieldType));
+                }
+            }
+            
+            return (R) new TypeRecord(recordFieldTypes);
         }
 
         public R visit(org.syntax.stella.Absyn.ConsList p, A arg) {
             /* Code for ConsList goes here */
             Type headType = (Type) p.expr_1.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
-            Type tailType = (Type) p.expr_2.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            
+            // Create expected list type for the tail
+            TypeList expectedList = new TypeList(headType);
+            TypeEnvWithExpectedList envWithExpectedList = new TypeEnvWithExpectedList((TypeEnv) arg, expectedList);
+            
+            Type tailType = (Type) p.expr_2.accept(new ExprVisitor<Type, TypeEnv>(), envWithExpectedList);
             if (!(tailType instanceof TypeList)) {
                 typeError("ERROR_NOT_A_LIST", "The tail of a cons must be a list.");
             }
@@ -1001,28 +1546,73 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.Panic p, A arg) {
             /* Code for Panic goes here */
-            return null;
+            return (R) new TypeUnit();
         }
 
         public R visit(org.syntax.stella.Absyn.Throw p, A arg) {
             /* Code for Throw goes here */
-            p.expr_.accept(new ExprVisitor<R, A>(), arg);
-            return null;
+            Type thrownType = (Type) p.expr_.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            
+            // Check if exception type is declared
+            Type declaredExceptionType = globalEnv.lookup("__exception_type__");
+            if (declaredExceptionType == null) {
+                typeError("ERROR_EXCEPTION_TYPE_NOT_DECLARED", "Exception type must be declared before using throw.");
+            }
+            
+            // Check if thrown type matches declared exception type
+            if (!typeEquals(thrownType, declaredExceptionType)) {
+                typeError("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", 
+                    "Thrown type (" + thrownType + 
+                    ") does not match declared exception type (" + declaredExceptionType + ").");
+            }
+            
+            // Throw has type T for any type T (it never returns normally)
+            // We'll use TypeUnit as a placeholder
+            return (R) new TypeUnit();
         }
 
         public R visit(org.syntax.stella.Absyn.TryCatch p, A arg) {
             /* Code for TryCatch goes here */
-            p.expr_1.accept(new ExprVisitor<R, A>(), arg);
-            p.pattern_.accept(new PatternVisitor<R, A>(), arg);
-            p.expr_2.accept(new ExprVisitor<R, A>(), arg);
-            return null;
+            Type tryType = (Type) p.expr_1.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            Type catchType = (Type) p.expr_2.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            
+            // Check if exception type is declared
+            Type declaredExceptionType = globalEnv.lookup("__exception_type__");
+            if (declaredExceptionType == null) {
+                typeError("ERROR_EXCEPTION_TYPE_NOT_DECLARED", "Exception type must be declared before using try-catch.");
+            }
+            
+            // TryCatch has the same type as the try expression
+            // But catch expression must also have the same type as try expression
+            if (!typeEquals(tryType, catchType)) {
+                typeError("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", 
+                    "TryCatch catch expression type (" + catchType + 
+                    ") does not match try expression type (" + tryType + ").");
+            }
+            
+            return (R) tryType;
         }
 
         public R visit(org.syntax.stella.Absyn.TryWith p, A arg) {
             /* Code for TryWith goes here */
-            p.expr_1.accept(new ExprVisitor<R, A>(), arg);
-            p.expr_2.accept(new ExprVisitor<R, A>(), arg);
-            return null;
+            Type tryType = (Type) p.expr_1.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            Type withType = (Type) p.expr_2.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            
+            // Check if exception type is declared
+            Type declaredExceptionType = globalEnv.lookup("__exception_type__");
+            if (declaredExceptionType == null) {
+                typeError("ERROR_EXCEPTION_TYPE_NOT_DECLARED", "Exception type must be declared before using try-with.");
+            }
+            
+            // TryWith has the same type as the try expression
+            // But with expression must also have the same type as try expression
+            if (!typeEquals(tryType, withType)) {
+                typeError("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", 
+                    "TryWith with expression type (" + withType + 
+                    ") does not match try expression type (" + tryType + ").");
+            }
+            
+            return (R) tryType;
         }
 
         public R visit(org.syntax.stella.Absyn.TryCastAs p, A arg) {
@@ -1038,29 +1628,35 @@ public class VisitTypeCheck {
         public R visit(org.syntax.stella.Absyn.Inl p, A arg) {
             /* Code for Inl goes here */
             Type injectedType = (Type) p.expr_.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
-            if (!(arg instanceof TypeEnvWithExpectedSum)) {
+            if (arg instanceof TypeEnvWithExpectedSum) {
+                TypeSum expected = ((TypeEnvWithExpectedSum) arg).expectedSum;
+                if (!typeEquals(injectedType, expected.type_1)) {
+                    typeError("ERROR_UNEXPECTED_INJECTION", "Inl injection type " + injectedType
+                            + " does not match the left side " + expected.type_1);
+                }
+                return (R) expected;
+            } else {
+                // Temporarily disable sum type inference to avoid infinite loops
                 typeError("ERROR_AMBIGUOUS_SUM_TYPE", "Inl injection requires an expected sum type in context.");
+                return null;
             }
-            TypeSum expected = ((TypeEnvWithExpectedSum) arg).expectedSum;
-            if (!typeEquals(injectedType, expected.type_1)) {
-                typeError("ERROR_UNEXPECTED_INJECTION", "Inl injection type " + injectedType
-                        + " does not match the left side " + expected.type_1);
-            }
-            return (R) expected;
         }
 
         public R visit(org.syntax.stella.Absyn.Inr p, A arg) {
             /* Code for Inr goes here */
             Type injectedType = (Type) p.expr_.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
-            if (!(arg instanceof TypeEnvWithExpectedSum)) {
+            if (arg instanceof TypeEnvWithExpectedSum) {
+                TypeSum expected = ((TypeEnvWithExpectedSum) arg).expectedSum;
+                if (!typeEquals(injectedType, expected.type_2)) {
+                    typeError("ERROR_UNEXPECTED_INJECTION", "Inr injection type " + injectedType
+                            + " does not match the right side " + expected.type_2);
+                }
+                return (R) expected;
+            } else {
+                // Temporarily disable sum type inference to avoid infinite loops
                 typeError("ERROR_AMBIGUOUS_SUM_TYPE", "Inr injection requires an expected sum type in context.");
+                return null;
             }
-            TypeSum expected = ((TypeEnvWithExpectedSum) arg).expectedSum;
-            if (!typeEquals(injectedType, expected.type_2)) {
-                typeError("ERROR_UNEXPECTED_INJECTION", "Inr injection type " + injectedType
-                        + " does not match the right side " + expected.type_2);
-            }
-            return (R) expected;
         }
 
         public R visit(org.syntax.stella.Absyn.Succ p, A arg) {
@@ -1096,8 +1692,30 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.Fix p, A arg) {
             /* Code for Fix goes here */
-            p.expr_.accept(new ExprVisitor<R, A>(), arg);
-            return null;
+            Type exprType = (Type) p.expr_.accept(new ExprVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            
+            if (!(exprType instanceof TypeFun)) {
+                typeError("ERROR_NOT_A_FUNCTION", "Fix argument must be a function.");
+            }
+            
+            TypeFun funType = (TypeFun) exprType;
+            if (funType.listtype_ == null || funType.listtype_.size() != 1) {
+                typeError("ERROR_UNEXPECTED_TYPE_FOR_PARAMETER", "Fix function must have exactly one parameter.");
+            }
+            
+            Type paramType = funType.listtype_.get(0);
+            Type returnType = funType.type_;
+            
+            // For fixpoint combinator: fix : (T -> T) -> T
+            // The parameter type and return type must be the same
+            if (!typeEquals(paramType, returnType)) {
+                typeError("ERROR_UNEXPECTED_TYPE_FOR_EXPRESSION", 
+                    "Fix function parameter type (" + paramType + 
+                    ") must match return type (" + returnType + ") for fixpoint combinator.");
+            }
+            
+            // Return the type T (which is both param and return type)
+            return (R) paramType;
         }
 
         public R visit(org.syntax.stella.Absyn.NatRec p, A arg) {
@@ -1118,6 +1736,13 @@ public class VisitTypeCheck {
             if (outerFun.listtype_ == null || outerFun.listtype_.size() != 1) {
                 typeError("ERROR_UNEXPECTED_TYPE_FOR_PARAMETER", "NatRec step function must have exactly one parameter.");
             }
+
+            // Check that the first parameter of the step function is Nat
+            Type outerParamType = outerFun.listtype_.get(0);
+            if (!(outerParamType instanceof TypeNat)) {
+                typeError("ERROR_UNEXPECTED_TYPE_FOR_PARAMETER", "NatRec step function first parameter must be of type Nat.");
+            }
+
             if (outerFun.type_ instanceof TypeFun) {
                 TypeFun innerFun = (TypeFun) outerFun.type_;
                 if (innerFun.listtype_ == null || innerFun.listtype_.size() != 1) {
@@ -1180,29 +1805,27 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.ConstMemory p, A arg) {
             /* Code for ConstMemory goes here */
-            //p.memoryaddress_;
-            return null;
+            // Memory addresses have type &Unit (reference to unit)
+            return (R) new TypeRef(new TypeUnit());
         }
 
         public R visit(org.syntax.stella.Absyn.Var p, A arg) {
             /* Code for Var goes here */
             //p.stellaident_;
             TypeEnv env = (TypeEnv) arg;
-            System.err.println("[Var] Looking up variable: " + p.stellaident_
-                    + " in environment: " + effectiveKeys(env));
-            System.err.println("[Var] Performing env lookup for: " + p.stellaident_
-                    + " in environment: " + effectiveKeys(env));
+            //System.err.println("[Var] Looking up variable: " + p.stellaident_+ " in environment: " + effectiveKeys(env));
+            //System.err.println("[Var] Performing env lookup for: " + p.stellaident_+ " in environment: " + effectiveKeys(env));
             Type t = env.lookup(p.stellaident_);
 
-            System.err.println("[Var] Var t after lookup: " + t);
+            //System.err.println("[Var] Var t after lookup: " + t);
             if (t == null) {
                 t = globalEnv.lookup(p.stellaident_);
                 if (t != null) {
-                    System.err.println("[Var] Found in global environment: " + p.stellaident_);
+                    //System.err.println("[Var] Found in global environment: " + p.stellaident_);
                 }
             }
             if (t == null) {
-                System.err.println("[Var] Final environment keys: " + effectiveKeys(env));
+                //System.err.println("[Var] Final environment keys: " + effectiveKeys(env));
                 typeError("ERROR_UNDEFINED_VARIABLE", "Variable " + p.stellaident_ + " is undefined.");
             }
             return (R) t;
@@ -1229,8 +1852,8 @@ public class VisitTypeCheck {
         public R visit(org.syntax.stella.Absyn.AVariantFieldType p, A arg) {
             /* Code for AVariantFieldType goes here */
             //p.stellaident_;
-            p.optionaltyping_.accept(new OptionalTypingVisitor<R, A>(), arg);
-            return null;
+            Type fieldType = (Type) p.optionaltyping_.accept(new OptionalTypingVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            return (R) fieldType;
         }
     }
 
@@ -1238,9 +1861,8 @@ public class VisitTypeCheck {
 
         public R visit(org.syntax.stella.Absyn.ARecordFieldType p, A arg) {
             /* Code for ARecordFieldType goes here */
-            //p.stellaident_;
-            p.type_.accept(new TypeVisitor<R, A>(), arg);
-            return null;
+            Type fieldType = (Type) p.type_.accept(new TypeVisitor<Type, TypeEnv>(), (TypeEnv) arg);
+            return (R) fieldType;
         }
     }
 

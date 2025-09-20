@@ -1,0 +1,11 @@
+language core;
+
+extend with 
+  #sequencing,
+  #let-bindings,
+  #unit-type,
+  #integers;
+
+fn main(n : Nat) -> Nat {
+    return let x = unit in x; 2
+}

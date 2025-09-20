@@ -1,0 +1,30 @@
+language core;
+
+extend with #type-ascriptions;
+extend with #sum-types;
+extend with #lists;
+
+// Test type ascription
+fn testTypeAsc(n : Nat) -> Nat {
+  return (n : Nat)
+}
+
+// Test sum types
+fn testSumTypes(x : Nat + Bool) -> Nat {
+  return match x {
+    inl(n) => n,
+    inr(b) => if b then 1 else 0
+  }
+}
+
+// Test lists
+fn testLists(xs : [Nat]) -> Nat {
+  return match xs {
+    [] => 0,
+    cons(head, tail) => head
+  }
+}
+
+fn main(n : Nat) -> Nat {
+  return testTypeAsc(testSumTypes(inl(n)))
+}

@@ -1,0 +1,15 @@
+language core;
+extend with #variants, #unit-type, #structural-patterns;
+
+fn testFunction(value : <| success : Nat, error : Unit |>) -> Nat {
+  return match value {
+      <| success = n |> => n
+    | <| error = unit |> => 0
+  }
+}
+
+fn main(n : Nat) -> Nat {
+  // This should trigger ERROR_UNEXPECTED_VARIANT_LABEL
+  // because "wrongLabel" is not in the expected variant type
+  return testFunction(<| wrongLabel = n |>)
+}

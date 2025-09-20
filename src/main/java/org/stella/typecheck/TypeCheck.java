@@ -1,7 +1,6 @@
 package org.stella.typecheck;
 
-import org.syntax.stella.Absyn.*;
-import org.stella.typecheck.VisitTypeCheck;
+import org.syntax.stella.Absyn.Program;
 
 public class TypeCheck
 {
